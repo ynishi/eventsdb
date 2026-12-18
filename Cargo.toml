@@ -3,7 +3,7 @@ members = ["crates/eventsdb", "crates/eventsdb-core", "crates/eventsdb-sqlite"]
 resolver = "2"
 
 [workspace.package]
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 # Measured, not inherited, and raised here deliberately rather than left for a
 # build to discover. `rusqlite` 0.43 declares 1.89, so that is the floor now.
@@ -15,7 +15,7 @@ repository = "https://github.com/ynishi/eventsdb"
 homepage = "https://github.com/ynishi/eventsdb"
 
 [workspace.dependencies]
-eventsdb-core = { path = "crates/eventsdb-core", version = "0.6.1" }
+eventsdb-core = { path = "crates/eventsdb-core", version = "0.7.0" }
 
 async-trait = "0.1"
 futures-core = "0.3"

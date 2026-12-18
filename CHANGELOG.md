@@ -5,6 +5,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-18
+
+A dependency release. No item this project defines was added, changed or
+removed; it is a minor because `rusqlite::Transaction` is part of the public
+API and its `rusqlite` moved, and because the MSRV did.
+
 ### Security
 
 - **The bundled SQLite is no longer one affected by RUSTSEC-2026-0459**
