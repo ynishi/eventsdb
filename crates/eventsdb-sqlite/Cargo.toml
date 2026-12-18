@@ -40,7 +40,7 @@ rusqlite.workspace = true
 rusqlite-isle.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-# 0.1 declares `rust-version = "1.65"`, which is inside this workspace's 1.85
+# 0.1 declares `rust-version = "1.65"`, which is inside this workspace's 1.89
 # floor with room to spare, so instrumenting does not move the MSRV. No `log`
 # bridge: a caller already on `log` reaches this through `tracing`'s own
 # compatibility layer, which is their dependency to add rather than ours.

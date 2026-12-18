@@ -5,6 +5,27 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-18
+
+A dependency release. No item this project defines was added, changed or
+removed; it is a minor because `rusqlite::Transaction` is part of the public
+API and its `rusqlite` moved, and because the MSRV did.
+
+### Security
+
+- **The bundled SQLite is no longer one affected by RUSTSEC-2026-0459**
+  (CVE-2026-119375): opening a database together with a `-wal` file of a
+  different page size could return uninitialized page-cache memory. It is
+  fixed in SQLite 3.54.0; `rusqlite` 0.43 brings `libsqlite3-sys` 0.40, which
+  bundles 3.54.1. The previous pin bundled 3.53.2.
+
+### Changed
+
+- **Breaking:** `rusqlite` 0.40 to 0.43 and `rusqlite-isle` 0.6 to 0.7, which
+  move together. `rusqlite::Transaction` is re-exported here, so a caller who
+  also depends on `rusqlite` moves with it.
+- **The MSRV is 1.89**, up from 1.85. `rusqlite` 0.43 declares it.
+
 ## [0.6.1] - 2026-09-20
 
 The first patch this project has cut that carries anything. 0.1.1, the only

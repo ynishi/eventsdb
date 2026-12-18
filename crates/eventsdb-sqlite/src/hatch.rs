@@ -325,11 +325,7 @@ pub(crate) fn query_rows(
     drop(stmt);
 
     let mut stmt = conn.prepare(sql).map_err(classify)?;
-    let names: Vec<String> = stmt
-        .column_names()
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
 
     let mut rows = match params {
         Params::Positional(values) => {
