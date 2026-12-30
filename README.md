@@ -30,7 +30,7 @@ Three keys are yours and three belong to the store:
     {
       "kind": "order_placed",          // required, yours
       "meta": { "customer": "c-12" },  // optional, yours — shallow, scalars only
-      "data": { "total": 40 },         // optional, yours — any depth
+      "data": { "total": 40 },         // optional, yours — nested up to 125 levels
 
       "seq": 4,                        // the store's: per-stream, from 1
       "epoch_ms": 1757000000000,       // the store's

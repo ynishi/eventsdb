@@ -98,6 +98,13 @@ impl ExportedEvent {
         Value::Object(out)
     }
 
+    /// Read a record [`ExportedEvent::to_json`] wrote.
+    ///
+    /// The line is parsed by the caller, and `serde_json`'s default settings
+    /// are enough for any event within [`crate::event::MAX_DATA_DEPTH`]. A log
+    /// older than that limit may have exported a deeper one, up to
+    /// [`crate::event::MAX_STORED_DATA_DEPTH`]: its line is intact, and takes a
+    /// `serde_json::Deserializer` with the recursion limit disabled.
     pub fn from_json(value: Value) -> Result<Self> {
         let Value::Object(mut object) = value else {
             return Err(Error::validation("an exported record must be an object"));

@@ -38,7 +38,10 @@ async-trait.workspace = true
 futures-core.workspace = true
 rusqlite.workspace = true
 rusqlite-isle.workspace = true
-serde_json.workspace = true
+# `unbounded_depth` lets one parse go past the default recursion limit; it
+# changes nothing for a caller that does not ask. `src/row.rs` asks, for a
+# stored event deeper than the default, and bounds the depth itself.
+serde_json = { workspace = true, features = ["unbounded_depth"] }
 tokio.workspace = true
 # 0.1 declares `rust-version = "1.65"`, which is inside this workspace's 1.89
 # floor with room to spare, so instrumenting does not move the MSRV. No `log`
