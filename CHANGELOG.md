@@ -5,6 +5,32 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- **An exported line has a reader of its own.**
+  `ExportedEvent::from_json_line(&str)` reads a line as deep as an export can
+  write one. `serde_json::from_str` followed by `from_json` still works, and
+  stops earlier on a deeply nested `data` than the log does.
+  `eventsdb_core::json::parse` is the parse underneath, for a backend that
+  stores `data` as text.
+
+### Changed
+
+- **`data` has a depth limit**, `eventsdb_core::event::MAX_DATA_DEPTH`: 512
+  levels. It was documented as taking any depth. A deeper one is
+  `Error::Validation`, on every append path, in `import` and in
+  `MemEventStore`. Nothing that could be read back before is refused now.
+
+### Fixed
+
+- **An event that was accepted can be read back.** `data` past 127 levels was
+  stored and then failed to parse, and every read that reached it failed with
+  it: `read_all`, a subscription, a projection, `append_if` on its stream, an
+  export. The reads now go as deep as an append does, so a log that already
+  holds such an event reads and moves like any other. One past the limit,
+  written before there was one, is `Error::Corruption` as it was, and
+  retention is the way past it.
+
 ## [0.7.0] - 2026-12-18
 
 A dependency release. No item this project defines was added, changed or

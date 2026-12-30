@@ -9,7 +9,7 @@
 //! |----------------------|------------|-----------------------------------------------------|
 //! | [`FIELD_KIND`]       | the caller | required, a string: what happened                    |
 //! | [`FIELD_META`]       | the caller | optional, a **shallow** object: scalars only         |
-//! | [`FIELD_DATA`]       | the caller | optional (default `{}`), an object of any depth      |
+//! | [`FIELD_DATA`]       | the caller | optional (default `{}`), an object up to [`MAX_DATA_DEPTH`] deep |
 //! | [`FIELD_SEQ`]        | the store  | `u64`, starts at 1, strictly increasing per stream   |
 //! | [`FIELD_EPOCH_MS`]   | the store  | `u64`, wall clock at append time                     |
 //! | [`FIELD_SCHEMA_VERSION`] | the store | the shape the event was written under             |
@@ -140,7 +140,7 @@ use crate::error::{Error, Result};
 pub const FIELD_KIND: &str = "kind";
 /// Caller-written: a shallow object of scalars, for what readers filter by.
 pub const FIELD_META: &str = "meta";
-/// Caller-written: the kind's own content, of any depth.
+/// Caller-written: the kind's own content, up to [`MAX_DATA_DEPTH`] deep.
 pub const FIELD_DATA: &str = "data";
 /// Store-written: per-stream sequence, from 1, strictly increasing.
 pub const FIELD_SEQ: &str = "seq";
@@ -148,6 +148,26 @@ pub const FIELD_SEQ: &str = "seq";
 pub const FIELD_EPOCH_MS: &str = "epoch_ms";
 /// Store-written: the schema version the event was written under.
 pub const FIELD_SCHEMA_VERSION: &str = "_schema_version";
+
+/// How deep an event's `data` may nest: the levels of object and array on the
+/// longest path, `data` itself being the first.
+///
+/// One number for an append, a read and a transfer, so what is accepted can be
+/// read back and moved. A backend parses what it stored with
+/// [`crate::json::parse`], and an exported line is read with
+/// [`crate::ExportedEvent::from_json_line`]: both reach this depth, where
+/// `serde_json` by itself stops earlier.
+///
+/// `data` used to be accepted at any depth. An event past what the reads could
+/// parse was then stored and could not be read back, and neither could
+/// anything a read reached together with it. So the check is on the way in,
+/// where the caller still holds the value and can restructure it.
+///
+/// A limit at all, because reading nested JSON is recursion and an overflowed
+/// stack ends the process rather than the call. This one leaves room on the
+/// 2 MiB a thread is given by default, in an unoptimised build as well, and
+/// stays under the 1 000 levels where SQLite's own JSON functions stop.
+pub const MAX_DATA_DEPTH: usize = 512;
 
 /// The keys a caller may set. Anything else at the top level is refused.
 const CALLER_FIELDS: [&str; 4] = [FIELD_KIND, FIELD_META, FIELD_DATA, FIELD_SCHEMA_VERSION];
@@ -224,6 +244,7 @@ pub fn validate(event: &Map<String, Value>) -> Result<()> {
                     type_name(value)
                 )))
             }
+            FIELD_DATA => validate_depth(value)?,
             FIELD_SCHEMA_VERSION if !value.is_u64() => {
                 return Err(Error::validation(format!(
                     "`{FIELD_SCHEMA_VERSION}` must be a non-negative integer, found {}",
@@ -261,6 +282,30 @@ fn validate_meta(meta: &Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `data` nests no deeper than [`MAX_DATA_DEPTH`].
+fn validate_depth(data: &Value) -> Result<()> {
+    if nests_past(data, MAX_DATA_DEPTH) {
+        return Err(Error::validation(format!(
+            "`{FIELD_DATA}` nests more than {MAX_DATA_DEPTH} levels deep; flatten it, or carry the \
+             nested part as a string"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether `value` holds more than `limit` levels of object and array.
+///
+/// It looks one level past `limit` and no further, so its own recursion is
+/// bounded whatever it is given.
+fn nests_past(value: &Value, limit: usize) -> bool {
+    let within = |inner: &Value| nests_past(inner, limit.saturating_sub(1));
+    match value {
+        Value::Array(items) => limit == 0 || items.iter().any(within),
+        Value::Object(object) => limit == 0 || object.values().any(within),
+        _ => false,
+    }
 }
 
 /// Validate `event`, then fill in the store-written fields.
@@ -311,6 +356,7 @@ pub fn validate_stored(event: &Map<String, Value>) -> Result<()> {
                     type_name(value)
                 )))
             }
+            FIELD_DATA => validate_depth(value)?,
             FIELD_EPOCH_MS | FIELD_SCHEMA_VERSION | FIELD_SEQ if !value.is_u64() => {
                 return Err(Error::validation(format!(
                     "`{key}` must be a non-negative integer, found {}",
@@ -433,6 +479,48 @@ mod tests {
         assert_eq!(stamped[FIELD_SCHEMA_VERSION], json!(CURRENT_SCHEMA_VERSION));
         assert_eq!(stamped[FIELD_META], json!({}));
         assert_eq!(stamped[FIELD_DATA], json!({}));
+    }
+
+    /// `depth` levels, alternating object and array, `data`-shaped: the
+    /// outermost is an object.
+    fn nested(depth: usize) -> Value {
+        (1..=depth).rev().fold(json!(1), |inner, level| {
+            if level % 2 == 1 {
+                json!({ "n": inner })
+            } else {
+                json!([inner])
+            }
+        })
+    }
+
+    #[test]
+    fn data_is_accepted_up_to_the_limit_and_refused_one_level_past_it() {
+        let event = |depth| object(json!({ "kind": "noted", "data": nested(depth) }));
+        assert!(validate(&event(MAX_DATA_DEPTH)).is_ok());
+
+        let error = validate(&event(MAX_DATA_DEPTH + 1)).unwrap_err();
+        assert!(matches!(error, Error::Validation(_)), "{error}");
+        let limit = MAX_DATA_DEPTH.to_string();
+        assert!(error.to_string().contains(&limit), "{error}");
+    }
+
+    /// The deep path need not be the first or the only one.
+    #[test]
+    fn the_longest_path_is_the_one_that_counts() {
+        let data = json!({ "a": 1, "b": [1, nested(MAX_DATA_DEPTH - 1)], "c": {} });
+        assert!(validate(&object(json!({ "kind": "noted", "data": data }))).is_err());
+    }
+
+    #[test]
+    fn a_stored_event_is_held_to_the_same_limit() {
+        let event = |depth| {
+            object(json!({
+                "kind": "noted", "data": nested(depth),
+                "epoch_ms": 1, "_schema_version": 1
+            }))
+        };
+        assert!(validate_stored(&event(MAX_DATA_DEPTH)).is_ok());
+        assert!(validate_stored(&event(MAX_DATA_DEPTH + 1)).is_err());
     }
 
     #[test]

@@ -8,7 +8,9 @@
 use eventsdb_core::error::{Error, Result};
 use eventsdb_core::event::{
     FIELD_DATA, FIELD_EPOCH_MS, FIELD_KIND, FIELD_META, FIELD_SCHEMA_VERSION, FIELD_SEQ,
+    MAX_DATA_DEPTH,
 };
+use eventsdb_core::json;
 use rusqlite::Row;
 use serde_json::{Map, Value};
 
@@ -56,7 +58,7 @@ pub fn read(row: &Row<'_>) -> rusqlite::Result<StoredRow> {
 /// empty object: a fold over a silently emptied event produces a wrong state
 /// rather than an obvious break.
 fn parse(text: &str, field: &str, position: i64) -> rusqlite::Result<Value> {
-    serde_json::from_str(text).map_err(|error| {
+    json::parse(text, MAX_DATA_DEPTH).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(
             0,
             rusqlite::types::Type::Text,

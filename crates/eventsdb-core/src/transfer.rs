@@ -49,8 +49,13 @@ use async_trait::async_trait;
 use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
+use crate::event::MAX_DATA_DEPTH;
 use crate::log::EventLog;
 use crate::position::Position;
+
+/// How many levels an exported line has above `data`: the record, and the event
+/// in it. [`ExportedEvent::to_json`] is what puts them there.
+const LEVELS_ABOVE_DATA: usize = 2;
 
 /// One event as it travels: the stored object, plus where it lived.
 ///
@@ -98,6 +103,19 @@ impl ExportedEvent {
         Value::Object(out)
     }
 
+    /// Read one line of a file [`JsonLinesSink`] wrote.
+    ///
+    /// It reads a line as deep as an export can write one. Parsing it with
+    /// `serde_json` and handing the value to [`ExportedEvent::from_json`] is
+    /// the same thing for most events, and refuses a deeply nested one, because
+    /// `serde_json` by itself stops well before [`MAX_DATA_DEPTH`].
+    pub fn from_json_line(line: &str) -> Result<Self> {
+        let value = crate::json::parse(line, MAX_DATA_DEPTH + LEVELS_ABOVE_DATA)
+            .map_err(|error| Error::validation(format!("an exported line is not JSON: {error}")))?;
+        Self::from_json(value)
+    }
+
+    /// Read a record [`ExportedEvent::to_json`] wrote.
     pub fn from_json(value: Value) -> Result<Self> {
         let Value::Object(mut object) = value else {
             return Err(Error::validation("an exported record must be an object"));
@@ -198,7 +216,7 @@ pub trait Sink: Send {
 ///
 /// [`ExportedEvent::to_json`] renders each record, so a file of them is JSON
 /// Lines and reads back with nothing but a line splitter and
-/// [`ExportedEvent::from_json`].
+/// [`ExportedEvent::from_json_line`].
 ///
 /// **Flushed at the end of every page, not at the end of the run.** The
 /// page's receipt is confirmed as soon as `write` returns, so anything still
