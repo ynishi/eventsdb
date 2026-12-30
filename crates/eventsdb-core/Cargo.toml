@@ -18,10 +18,14 @@ include = ["src/**/*.rs", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
 [dependencies]
 async-trait.workspace = true
 futures-core.workspace = true
+# Both features are for `src/json.rs`, the parse every read goes through.
+# `float_roundtrip` makes a parsed float the one that was written; without it
+# the last digits can change, and a transfer then stores the changed number.
+# Cargo unifies features, so it is on for `serde_json` in a dependent's build.
 # `unbounded_depth` lets one parse go past the default recursion limit; it
 # changes nothing for a caller that does not ask. `src/json.rs` asks,
 # and bounds the depth itself.
-serde_json = { workspace = true, features = ["unbounded_depth"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth"] }
 thiserror.workspace = true
 
 [dev-dependencies]
