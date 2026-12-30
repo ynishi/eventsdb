@@ -5,6 +5,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-30
+
+An event nested past 127 levels was accepted and then failed every read that
+reached it. Upgrade if `data` can carry JSON from outside your program. It is a
+minor because `data` has a depth limit now, where it was documented as having
+none.
+
 ### Added
 
 - **An exported line has a reader of its own.**
@@ -742,7 +749,9 @@ implemented and tested.
   and `retention`, against a file-backed log. Contention questions live in
   `tests/` instead, where a regression is a failure rather than a slower bar.
 
-[Unreleased]: https://github.com/ynishi/eventsdb/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/ynishi/eventsdb/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/ynishi/eventsdb/releases/tag/v0.8.0
+[0.7.0]: https://github.com/ynishi/eventsdb/releases/tag/v0.7.0
 [0.6.1]: https://github.com/ynishi/eventsdb/releases/tag/v0.6.1
 [0.6.0]: https://github.com/ynishi/eventsdb/releases/tag/v0.6.0
 [0.5.0]: https://github.com/ynishi/eventsdb/releases/tag/v0.5.0
