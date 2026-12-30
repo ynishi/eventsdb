@@ -18,7 +18,10 @@ include = ["src/**/*.rs", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
 [dependencies]
 async-trait.workspace = true
 futures-core.workspace = true
-serde_json.workspace = true
+# `unbounded_depth` lets one parse go past the default recursion limit; it
+# changes nothing for a caller that does not ask. `src/json.rs` asks,
+# and bounds the depth itself.
+serde_json = { workspace = true, features = ["unbounded_depth"] }
 thiserror.workspace = true
 
 [dev-dependencies]

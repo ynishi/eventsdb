@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use eventsdb_core::error::{Error, Result};
-use eventsdb_core::event::{MAX_DATA_DEPTH, MAX_STORED_DATA_DEPTH};
+use eventsdb_core::event::MAX_DATA_DEPTH;
 use eventsdb_core::position::Recorded;
 use eventsdb_core::{
     EventLog, EventStore, Expected, ExportedEvent, Filter, JsonLinesSink, LogSink, MemEventStore,
@@ -122,8 +122,8 @@ async fn every_append_refuses_data_past_the_limit_and_leaves_no_trace() {
     assert!(mem.append(event(MAX_DATA_DEPTH + 1)).await.is_err());
 }
 
-/// The limit is where it is because of the last step here: the archived line
-/// is parsed with `serde_json` as it comes.
+/// The same depth all the way round: stored, read, folded, archived to a file
+/// and brought back from it.
 #[tokio::test]
 async fn the_deepest_accepted_event_reads_projects_and_archives() {
     let log = SqliteEventLog::open_in_memory().await.unwrap();
@@ -148,7 +148,7 @@ async fn the_deepest_accepted_event_reads_projects_and_archives() {
         .await
         .unwrap();
     let line = String::from_utf8(sink.into_inner()).unwrap();
-    let record = ExportedEvent::from_json(serde_json::from_str(line.trim()).unwrap()).unwrap();
+    let record = ExportedEvent::from_json_line(line.trim_end()).unwrap();
 
     let restored = SqliteEventLog::open_in_memory().await.unwrap();
     assert!(
@@ -165,7 +165,7 @@ async fn the_deepest_accepted_event_reads_projects_and_archives() {
 #[tokio::test]
 async fn a_deep_event_from_an_older_log_reads_folds_and_moves() {
     let dir = tempfile::tempdir().unwrap();
-    for depth in [128, MAX_STORED_DATA_DEPTH] {
+    for depth in [128, MAX_DATA_DEPTH] {
         let path = dir.path().join(format!("{depth}.db"));
         older_log(&path, depth).await;
         let log = SqliteEventLog::open(&path).await.unwrap();
@@ -216,10 +216,10 @@ async fn a_deep_event_from_an_older_log_reads_folds_and_moves() {
     }
 }
 
-/// Past the stored limit there is no safe parse, so the read is an error and
+/// Past the limit there is no safe parse, so the read is an error and
 /// not an overflowed stack, and retention is the way past the event.
 #[tokio::test]
-async fn an_event_past_the_stored_limit_is_an_error_and_can_be_removed() {
+async fn an_older_event_past_the_limit_is_an_error_and_can_be_removed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("very-deep.db");
     older_log(&path, 100_000).await;

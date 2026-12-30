@@ -37,6 +37,7 @@
 
 pub mod error;
 pub mod event;
+pub mod json;
 pub mod log;
 pub mod mem;
 pub mod params;
