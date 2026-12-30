@@ -1,4 +1,9 @@
-//! Reading JSON text as deep as an event may be.
+//! Reading an event back from JSON text as it was written.
+//!
+//! Two of `serde_json`'s defaults do not give that. It parses a float
+//! approximately, so the last digits of one can change; this crate turns its
+//! `float_roundtrip` feature on, because a changed number does not stay in the
+//! reader: a transfer writes what it parsed. And it stops at a depth.
 //!
 //! `serde_json` refuses a text nested past a limit of its own, which is lower
 //! than [`crate::event::MAX_DATA_DEPTH`]. What an append accepts every read
@@ -92,6 +97,29 @@ mod tests {
         assert!(parse(&arrays(MAX_DATA_DEPTH + 1), MAX_DATA_DEPTH).is_err());
         // Far past what the stack holds: refused, not attempted.
         assert!(parse(&arrays(1_000_000), MAX_DATA_DEPTH).is_err());
+    }
+
+    /// Fails without `float_roundtrip`: the first value alone does, and the
+    /// rest are every kind of finite `f64` there is.
+    #[test]
+    fn a_float_parses_to_the_bits_it_was_written_from() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let arbitrary = std::iter::repeat_with(|| {
+            // xorshift64: a fixed sequence, so a failure is the same failure.
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            f64::from_bits(state)
+        });
+        let known = [985.6906946328695, 0.1, -0.0, f64::MIN_POSITIVE, f64::MAX];
+        for written in known
+            .into_iter()
+            .chain(arbitrary.filter(|f| f.is_finite()).take(10_000))
+        {
+            let text = serde_json::to_string(&written).unwrap();
+            let read = parse(&text, MAX_DATA_DEPTH).unwrap().as_f64().unwrap();
+            assert_eq!(read.to_bits(), written.to_bits(), "{text}");
+        }
     }
 
     #[test]

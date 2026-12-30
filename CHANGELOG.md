@@ -5,6 +5,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- **A float in `data` or `meta` reads back as the float that was written.** The
+  stored text was exact and was parsed approximately, so the last digits could
+  change on a read, and `import` then stored the changed number in the log it
+  wrote. `serde_json`'s `float_roundtrip` feature is on now, which Cargo turns
+  on for `serde_json` in the whole of a dependent's build. A log that was never
+  moved holds the right numbers and needs nothing. One filled by an `import`
+  before this version may hold changed ones, and only its source can say which.
+
 ## [0.8.0] - 2026-12-30
 
 An event nested past 127 levels was accepted and then failed every read that
