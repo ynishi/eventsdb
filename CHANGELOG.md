@@ -5,24 +5,31 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- **An exported line has a reader of its own.**
+  `ExportedEvent::from_json_line(&str)` reads a line as deep as an export can
+  write one. `serde_json::from_str` followed by `from_json` still works, and
+  stops earlier on a deeply nested `data` than the log does.
+  `eventsdb_core::json::parse` is the parse underneath, for a backend that
+  stores `data` as text.
+
 ### Changed
 
-- **`data` nests up to 125 levels**, `eventsdb_core::event::MAX_DATA_DEPTH`. It
-  was documented as taking any depth. An append of a deeper one is
-  `Error::Validation`, on every append path and in `MemEventStore` too. Events
-  126 and 127 levels deep used to be accepted and read, and are now refused:
-  their archived line did not read back under `serde_json`'s default settings.
+- **`data` has a depth limit**, `eventsdb_core::event::MAX_DATA_DEPTH`: 512
+  levels. It was documented as taking any depth. A deeper one is
+  `Error::Validation`, on every append path, in `import` and in
+  `MemEventStore`. Nothing that could be read back before is refused now.
 
 ### Fixed
 
 - **An event that was accepted can be read back.** `data` past 127 levels was
   stored and then failed to parse, and every read that reached it failed with
   it: `read_all`, a subscription, a projection, `append_if` on its stream, an
-  export. New events that deep are refused before they are written, and a log
-  that already holds one reads it, up to 512 levels
-  (`MAX_STORED_DATA_DEPTH`). `import` takes the same depth, so such a log can
-  still be moved. Past 512 a read is `Error::Corruption` as before, and
-  retention is the way past the event.
+  export. The reads now go as deep as an append does, so a log that already
+  holds such an event reads and moves like any other. One past the limit,
+  written before there was one, is `Error::Corruption` as it was, and
+  retention is the way past it.
 
 ## [0.7.0] - 2026-12-18
 
