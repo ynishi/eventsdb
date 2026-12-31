@@ -173,13 +173,18 @@ pub(crate) fn select_stream(
     if kinds.is_some_and(|kinds| kinds.is_empty()) {
         return Ok(Vec::new());
     }
+    // No `seq` this store assigns is above the range, so past it there is
+    // nothing to read. Wrapped, it would be negative and read everything.
+    let Ok(from_seq) = i64::try_from(from_seq) else {
+        return Ok(Vec::new());
+    };
 
     let mut sql = format!(
         "SELECT {} FROM events WHERE stream = ?1 AND seq >= ?2",
         row::COLUMNS
     );
     let mut params: Vec<Box<dyn rusqlite::ToSql>> =
-        vec![Box::new(stream.to_string()), Box::new(from_seq as i64)];
+        vec![Box::new(stream.to_string()), Box::new(from_seq)];
 
     if let Some(kinds) = kinds {
         let first = params.len() + 1;

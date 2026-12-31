@@ -61,7 +61,8 @@
 //! ```
 //!
 //! The key is always quoted in the path, so a key containing `.` or `[`
-//! names a key rather than a path. `position` is the second column so the
+//! names a key rather than a path, and a `\` in it is doubled, because a quoted
+//! label is read with JSON's escapes. `position` is the second column so the
 //! index also serves the `ORDER BY position` every read carries.
 //!
 //! # What `json_extract` hands back
@@ -75,6 +76,7 @@
 //! |----------------|------------------|----------------------------------|
 //! | string         | `TEXT`           | the same string                  |
 //! | number         | `INTEGER`/`REAL` | the same number                  |
+//! | above `i64`    | refused          | — rounded, it equals neighbours  |
 //! | `true`/`false` | `1`/`0`          | the same boolean                 |
 //! | `null`         | refused          | — absence is not a value         |
 //!
@@ -148,7 +150,7 @@ use eventsdb_core::store::EventStore;
 use eventsdb_core::transfer::{ExportedEvent, ImportReport};
 use eventsdb_core::upcast::{apply_chain, Current, UpcastChain};
 use futures_core::stream::BoxStream;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use rusqlite_isle::{AsyncIsle, AsyncIsleDriver};
 use serde_json::{Map, Value};
 use tokio::sync::watch;
@@ -182,6 +184,11 @@ const BATCH: usize = 256;
 /// Distinguishes in-memory databases from one another, so
 /// [`EventStore::database`] stays an identity rather than a shared label.
 static MEMORY_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// The identity of a database no other connection can open.
+fn memory_identity() -> String {
+    format!("memory:{}", MEMORY_COUNTER.fetch_add(1, Ordering::Relaxed))
+}
 
 pub struct SqliteEventLog {
     shared: Arc<Shared>,
@@ -301,20 +308,34 @@ impl SqliteEventLog {
                     .await
                     .map_err(map_isle)?;
 
+            // `:memory:`, an empty path and a URI with `mode=memory` all open a
+            // database that is this connection's alone. SQLite is asked rather
+            // than the spelling matched: it answers with no file name.
+            let private = isle
+                .call(|conn: &mut Connection| Ok(conn.path().is_none_or(str::is_empty)))
+                .await
+                .map_err(map_isle)?;
+
             // Canonicalised *after* the open, because the file may not have
             // existed before it. `database` is an identity — two handles answer
             // with the same string exactly when they are on the same database —
             // and `./a.db` next to `a.db` would otherwise read as two.
-            let database = std::fs::canonicalize(&path)
-                .unwrap_or_else(|_| path.clone())
-                .display()
-                .to_string();
+            let database = if private {
+                memory_identity()
+            } else {
+                std::fs::canonicalize(&path)
+                    .unwrap_or_else(|_| path.clone())
+                    .display()
+                    .to_string()
+            };
 
             // After the writer, so the WAL files it creates already exist — a
-            // read-only connection cannot create them.
-            let mut readers = Vec::with_capacity(options.readers);
-            let mut reader_drivers = Vec::with_capacity(options.readers);
-            for _ in 0..options.readers {
+            // read-only connection cannot create them. None beside a private
+            // database, where each would be a second, empty one.
+            let wanted = if private { 0 } else { options.readers };
+            let mut readers = Vec::with_capacity(wanted);
+            let mut reader_drivers = Vec::with_capacity(wanted);
+            for _ in 0..wanted {
                 let (reader, reader_driver) = AsyncIsle::builder()
                     .open_flags(
                         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -368,7 +389,7 @@ impl SqliteEventLog {
                     .await
                     .map_err(map_isle)?;
 
-            let database = format!("memory:{}", MEMORY_COUNTER.fetch_add(1, Ordering::Relaxed));
+            let database = memory_identity();
             // No readers: each `:memory:` open is a separate database, so a second
             // connection would see an empty one.
             Self::finish(
@@ -647,7 +668,7 @@ pub(crate) fn select_stored(
     if let Some(pairs) = &filter.meta {
         check_placeholders(pairs.len(), "meta pairs")?;
         for (key, value) in pairs {
-            params.push(meta_param(value));
+            params.push(meta_param(key, value)?);
             sql.push_str(&format!(" AND {} = ?{}", meta_expr(key)?, params.len()));
         }
     }
@@ -673,7 +694,8 @@ pub(crate) fn select_stored(
 /// index so SQLite can see they are the same expression.
 ///
 /// The key is a JSON path label in double quotes, which is what lets `.` and
-/// `[` in a key name the key. A key that itself contains `"` has no spelling
+/// `[` in a key name the key. SQLite reads such a label with JSON's escapes, so
+/// a `\` is doubled to mean itself. A key that itself contains `"` has no spelling
 /// in SQLite's path syntax and is refused; a `'` is doubled for the SQL
 /// string literal around the path.
 pub(crate) fn meta_expr(key: &str) -> Result<String> {
@@ -690,20 +712,30 @@ pub(crate) fn meta_expr(key: &str) -> Result<String> {
     }
     Ok(format!(
         "json_extract(meta, '$.\"{}\"')",
-        key.replace('\'', "''")
+        key.replace('\\', r"\\").replace('\'', "''")
     ))
 }
 
 /// A filter value as the SQL value `json_extract` would produce for it —
 /// integers where the number is one, `1`/`0` for a boolean. [`Filter::validate`]
 /// has already refused anything that is not a scalar.
-fn meta_param(value: &Value) -> Box<dyn rusqlite::ToSql> {
-    match value {
+///
+/// An integer above `i64::MAX` is refused here, as the hatch refuses to bind
+/// one. SQLite has no integer that wide: `json_extract` answers with a rounded
+/// `REAL`, so the only comparison there is matches other numbers as well.
+fn meta_param(key: &str, value: &Value) -> Result<Box<dyn rusqlite::ToSql>> {
+    Ok(match value {
         Value::String(s) => Box::new(s.clone()),
         Value::Bool(b) => Box::new(i64::from(*b)),
         Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 Box::new(i)
+            } else if n.is_u64() {
+                return Err(Error::validation(format!(
+                    "a filter on `meta.{key}` cannot match {n}: it is above i64::MAX, and \
+                     SQLite would compare it rounded and match its neighbours too. Write \
+                     such a value as a string and filter on the string"
+                )));
             } else {
                 Box::new(n.as_f64().unwrap_or(f64::NAN))
             }
@@ -711,14 +743,16 @@ fn meta_param(value: &Value) -> Box<dyn rusqlite::ToSql> {
         // Unreachable after `validate`; binding NULL keeps the statement well
         // formed and matches nothing, which is the honest fallback.
         _ => Box::new(rusqlite::types::Null),
-    }
+    })
 }
 
-/// The index name for a `meta` key. A key made of identifier characters is
-/// used as it is; any other key is spelled in hex, so two keys that differ
-/// only in punctuation cannot collapse onto one name and have the second
-/// `IF NOT EXISTS` silently skip.
-pub(crate) fn meta_index_name(key: &str) -> String {
+/// The index name a `meta` key asks for. A key made of identifier characters
+/// is used as it is; any other key is spelled in hex.
+///
+/// A label and not an identity. Two keys can ask for one name, because SQLite
+/// ignores case in it and JSON does not in a key, and because a plain key can
+/// spell another's hex. [`create_meta_index`] is what tells them apart.
+fn meta_index_name(key: &str) -> String {
     let plain = key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if plain {
         format!("events_meta_{key}")
@@ -726,6 +760,46 @@ pub(crate) fn meta_index_name(key: &str) -> String {
         let hex: String = key.bytes().map(|b| format!("{b:02x}")).collect();
         format!("events_meta_x{hex}")
     }
+}
+
+/// Create the index for `key` unless there is one, and say whether it did.
+///
+/// Whether there is one is asked of the expression, which is what a read uses,
+/// and not of the name: `IF NOT EXISTS` skips on a name another key took, and
+/// reports success for an index that was not made. A name that is taken gets a
+/// number.
+fn create_meta_index(conn: &mut Connection, key: &str) -> Result<bool> {
+    let on = format!(" ON events ({}, position)", meta_expr(key)?);
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(classify)?;
+    let schema: Vec<(String, String)> = {
+        let mut stmt = tx
+            .prepare("SELECT name, COALESCE(sql, '') FROM sqlite_master")
+            .map_err(classify)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(classify)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(classify)?
+    };
+    if schema.iter().any(|(_, sql)| sql.ends_with(&on)) {
+        return Ok(false);
+    }
+
+    let wanted = meta_index_name(key);
+    let mut name = wanted.clone();
+    let mut number = 1;
+    while schema
+        .iter()
+        .any(|(taken, _)| taken.eq_ignore_ascii_case(&name))
+    {
+        number += 1;
+        name = format!("{wanted}_{number}");
+    }
+    tx.execute_batch(&format!("CREATE INDEX {name}{on}"))
+        .map_err(classify)?;
+    tx.commit().map_err(classify)?;
+    Ok(true)
 }
 
 /// The newest position in the log, against an open connection.
@@ -1079,12 +1153,6 @@ impl SqliteEventLog {
     /// Which keys to index is the caller's call, the same way which keys
     /// exist is — see the module doc for why the store does not guess.
     pub async fn index_meta(&self, key: &str) -> Result<()> {
-        let name = meta_index_name(key);
-        let sql = format!(
-            "CREATE INDEX IF NOT EXISTS {} ON events ({}, position)",
-            name,
-            meta_expr(key)?
-        );
         // A scan of every row on the writer, or the no-op the doc promises,
         // and nothing about the call says which — so the span does. `key` is
         // the name of a `meta` key and never a value under it; caller-chosen
@@ -1094,19 +1162,12 @@ impl SqliteEventLog {
             key = %key,
             created = tracing::field::Empty,
         );
+        let key = key.to_string();
         let created = trace::instrument(span.clone(), async move {
             match self
                 .shared
                 .isle
-                .call(move |conn: &mut Connection| {
-                    Ok((|| {
-                        // The instrumentation's read, not the call's — see
-                        // [`trace::index_exists`].
-                        let existed = trace::index_exists(conn, &name);
-                        conn.execute_batch(&sql).map_err(classify)?;
-                        Ok(!existed)
-                    })())
-                })
+                .call(move |conn: &mut Connection| Ok(create_meta_index(conn, &key)))
                 .await
             {
                 Ok(inner) => inner,

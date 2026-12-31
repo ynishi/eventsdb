@@ -161,7 +161,13 @@ impl Plan {
                         "cutoff {epoch_ms} is beyond the range SQLite stores as a timestamp"
                     ))
                 })?;
-                Ok(("epoch_ms < ?1".to_string(), vec![Box::new(cutoff)]))
+                // A time above `i64::MAX` is stored as a negative number and
+                // reads back as the time it was. It is later than any cutoff
+                // there can be, so a negative one is never older.
+                Ok((
+                    "epoch_ms >= 0 AND epoch_ms < ?1".to_string(),
+                    vec![Box::new(cutoff)],
+                ))
             }
             Plan::Streams(streams) => {
                 if streams.is_empty() {
