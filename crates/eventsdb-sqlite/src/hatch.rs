@@ -58,8 +58,10 @@
 //! the text: writing any table in [`RESERVED_TABLES`], **creating anything
 //! that shares one of those names in any schema** (a `TEMP TABLE events`
 //! shadows the real one for every unqualified statement on the connection),
-//! attaching another database, and setting a pragma. Reading those tables is
-//! allowed and often the point; so is reading a pragma, including the
+//! altering a temp table (which is how one would be renamed into that shadow),
+//! beginning or ending a transaction (the call has one, and it is not the
+//! caller's to end), attaching another database, and setting a pragma. Reading
+//! those tables is allowed and often the point; so is reading a pragma, including the
 //! introspection ones that take a table or index name, which
 //! [`READ_ONLY_PRAGMAS`] lists; and so is adding your own index to `events`.
 //!
@@ -90,7 +92,7 @@ use serde_json::{Map, Value};
 use crate::log::SqliteEventLog;
 use crate::shared::{classify, map_isle};
 use crate::trace::{self, span};
-use crate::txn::TxnContext;
+use crate::txn::{Trusted, TxnContext, Untrusted};
 
 /// Tables this crate owns. Reading them is fine; writing them is not.
 pub const RESERVED_TABLES: [&str; 6] = [
@@ -137,6 +139,20 @@ fn is_read_only_pragma(pragma: &str) -> bool {
         .any(|allowed| allowed.eq_ignore_ascii_case(pragma))
 }
 
+/// Which call the guard is standing in front of.
+///
+/// They differ in whether the caller is inside a transaction, and so in what a
+/// savepoint is. Within one it nests and cannot end it. Outside one it *opens*
+/// a transaction, and `query` runs on a connection that is kept: whoever drew
+/// it next would read the snapshot of that moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Door {
+    /// One read-only statement, no transaction around it.
+    Query,
+    /// Caller code inside a transaction this crate began and will end.
+    Transaction,
+}
+
 /// Whether an attempted action is allowed.
 ///
 /// Reads fall through to `Allow`: the log is meant to be queryable, and
@@ -151,11 +167,17 @@ fn is_read_only_pragma(pragma: &str) -> bool {
 /// it: appends would land in the temp table, report a reused position, and
 /// the durable log would silently stop growing. The name is what has to be
 /// reserved, wherever it is being created.
-fn authorize(context: &AuthContext<'_>, trusted: bool) -> Authorization {
-    // The crate's own stamped statements run with the flag raised, for exactly
-    // as long as they take. It is set and cleared by a `Drop` guard in
-    // `TxnContext`, so an unwind between an append's two statements cannot
-    // leave the door open.
+///
+/// # The transaction is refused by name, not only by type
+///
+/// `Transaction::commit` takes `self` and the caller has a reference, which
+/// keeps the method away and says nothing about `COMMIT` as text. SQLite asks
+/// about that here. [`Door`] is why a savepoint is a separate answer.
+fn authorize(context: &AuthContext<'_>, door: Door, trusted: bool) -> Authorization {
+    // The crate's own statements run with the flag raised: its transaction
+    // around the caller's body, and its stamped writes for exactly as long as
+    // they take. It is set and cleared by `Drop` guards, so an unwind between
+    // an append's two statements cannot leave the door open.
     if trusted {
         return Authorization::Allow;
     }
@@ -182,7 +204,9 @@ fn authorize(context: &AuthContext<'_>, trusted: bool) -> Authorization {
         // Creating something *named* like a reserved table. In `main` these
         // would fail on the existing object anyway; in `temp` they are the
         // shadowing attack, and a view is as good a shadow as a table.
-        AuthAction::CreateTable { table_name } | AuthAction::CreateTempTable { table_name }
+        AuthAction::CreateTable { table_name }
+        | AuthAction::CreateTempTable { table_name }
+        | AuthAction::CreateVtable { table_name, .. }
             if is_reserved(table_name) =>
         {
             Authorization::Deny
@@ -192,6 +216,22 @@ fn authorize(context: &AuthContext<'_>, trusted: bool) -> Authorization {
         {
             Authorization::Deny
         }
+
+        // A rename arrives with the table's old name and the new one is not
+        // passed, so it cannot be judged by where it leads. In `main` a rename
+        // to a reserved name fails on the table that is there; in `temp`
+        // nothing is there, and the result is the shadow refused above.
+        AuthAction::AlterTable { database_name, .. }
+            if database_name.eq_ignore_ascii_case("temp") =>
+        {
+            Authorization::Deny
+        }
+
+        // Beginning, committing or rolling back. The unit of work has one end
+        // and it is the crate's: a second one keeps half of a transaction that
+        // then fails, or a fold whose cursor did not move with it.
+        AuthAction::Transaction { .. } => Authorization::Deny,
+        AuthAction::Savepoint { .. } if door == Door::Query => Authorization::Deny,
 
         // Attaching would put tables outside this guard's reach and outside
         // the isle's single-writer discipline.
@@ -232,7 +272,8 @@ pub(crate) fn map_denial(error: Error) -> Error {
 /// "not authorized".
 fn denied() -> Error {
     Error::Unsupported(format!(
-        "not authorized inside the hatch: writing {} , attaching a database, \
+        "not authorized inside the hatch: writing {} , altering a temp table, \
+         beginning or ending a transaction, attaching a database, \
          setting a pragma, or reading one with an argument outside {}. Append \
          through a stream handle, remove through retention, and keep your own \
          tables under your own names",
@@ -617,6 +658,7 @@ impl SqliteEventLog {
         let job = move |conn: &mut Connection| {
             Ok(guarded(
                 conn,
+                Door::Query,
                 Arc::new(AtomicBool::new(false)),
                 move |conn| query_rows(conn, &sql, params, lossy),
             ))
@@ -705,12 +747,21 @@ impl SqliteEventLog {
         );
 
         let job = move |conn: &mut Connection| {
-            Ok(guarded(conn, trusted, move |conn| {
+            Ok(guarded(conn, Door::Transaction, trusted, move |conn| {
+                // Trusted for the transaction itself and not for the body.
+                // Declared before `tx`, so it is still raised when `tx` is
+                // dropped: the rollback of a body that failed or panicked is a
+                // statement the guard would otherwise refuse, and the
+                // connection would be left inside the transaction.
+                let _trusted = Trusted::raise(&flag);
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(classify)?;
-                let context = TxnContext::new(&tx, chain, flag);
-                let value = body(&context)?;
+                let context = TxnContext::new(&tx, chain, Arc::clone(&flag));
+                let value = {
+                    let _untrusted = Untrusted::lower(&flag);
+                    body(&context)?
+                };
                 // Collected before the commit, published after it.
                 let positions = context.into_published();
                 tx.commit().map_err(classify)?;
@@ -743,7 +794,12 @@ impl SqliteEventLog {
 /// A log that looks alive and silently cannot be written to is the worst
 /// failure available here, so the unwind is caught and reported rather than
 /// allowed past this frame.
-pub(crate) fn guarded<T, F>(conn: &mut Connection, trusted: Arc<AtomicBool>, body: F) -> Result<T>
+pub(crate) fn guarded<T, F>(
+    conn: &mut Connection,
+    door: Door,
+    trusted: Arc<AtomicBool>,
+    body: F,
+) -> Result<T>
 where
     F: FnOnce(&mut Connection) -> Result<T>,
 {
@@ -753,7 +809,7 @@ where
     // stand in front of. Running it anyway would turn an enforced boundary
     // into a documented one at the moment it matters.
     conn.authorizer(Some(move |context: AuthContext<'_>| {
-        authorize(&context, flag.load(Ordering::SeqCst))
+        authorize(&context, door, flag.load(Ordering::SeqCst))
     }))
     .map_err(|e| Error::storage(format!("could not install the authorizer: {e}")))?;
 

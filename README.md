@@ -470,10 +470,12 @@ your SQL: writing `events`, `stream_seq`, `checkpoints`, `retention`,
 `exports` or `sqlite_sequence`; creating anything that *shares* one of those
 names in any
 schema, `TEMP` included, since a temp table shadows the real one for every
-unqualified statement on the connection; attaching another database; setting a
-pragma. Reading any of them is allowed and often the point — a pragma
-included, and `READ_ONLY_PRAGMAS` lists the introspection pragmas that may
-carry a table or index name, since SQLite's authorizer cannot tell that
+unqualified statement on the connection; altering a temp table, since a rename
+is another way to that shadow; beginning, committing or rolling back, since the
+transaction has one end and the store owns it (a savepoint inside it is yours);
+attaching another database; setting a pragma. Reading any of them is allowed
+and often the point — a pragma included, and `READ_ONLY_PRAGMAS` lists the
+introspection pragmas that may carry a table or index name, since SQLite's authorizer cannot tell that
 argument from an assignment. So is adding your own index to `events` — that
 changes no data, and it is the only way to make a read cheap when the shipped
 indices do not cover what you filter on.

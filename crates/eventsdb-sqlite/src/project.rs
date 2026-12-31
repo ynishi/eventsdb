@@ -32,7 +32,7 @@ use eventsdb_core::log::Filter;
 use eventsdb_core::position::{Position, Recorded};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-use crate::hatch::{guarded, map_denial};
+use crate::hatch::{guarded, map_denial, Door};
 use crate::log::{head_position_in, load_checkpoint, save_checkpoint, select_recorded};
 use crate::retention::require_complete_from;
 use crate::shared::{classify, map_isle, Shared};
@@ -440,12 +440,13 @@ impl<P: Projection> ProjectionRunner<P> {
 
         let job = move |conn: &mut Connection| {
             // The runner reads and writes `checkpoints`, which is a reserved
-            // table — so it runs trusted, and drops that trust around every
-            // call into the projection (`RunnerTxn::callback`). Before this,
+            // table, and begins and ends the transaction — so it runs trusted,
+            // and drops that trust around every call into the projection
+            // (`RunnerTxn::callback`). Before this,
             // `apply` was handed a transaction with no authorizer on it at
             // all: a public trait with an unguarded second door onto `events`,
             // `checkpoints` and `retention`.
-            let result = guarded(conn, trusted, move |conn| {
+            let result = guarded(conn, Door::Transaction, trusted, move |conn| {
                 let _trusted = Trusted::raise(&flag);
                 let outcome = (|| {
                     let tx = conn
