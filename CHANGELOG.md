@@ -7,6 +7,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **The hatch refuses the other ways to shadow the log.** `CREATE TEMP TABLE
+  events` was refused; a temp table renamed to `events`, and a virtual table
+  created under a reserved name, were not. An append after either returned `Ok`
+  and landed in the shadow. Altering a temp table is refused now, because
+  SQLite does not say what a rename leads to. A temp table you want in another
+  shape is created that way.
+- **A transaction cannot be ended by SQL text.** `COMMIT`, `ROLLBACK` and
+  `BEGIN` inside `with_transaction` or a projection split the unit of work: what
+  came before stayed although the closure then failed, and a fold could commit
+  without its cursor. They are `Error::Unsupported` now. A savepoint still
+  works.
+- **`query` cannot leave a transaction open.** `BEGIN` and `SAVEPOINT` count as
+  read-only in SQLite, so `query` ran them on a pooled reader, which then
+  answered later reads from the snapshot it held. They are refused.
 - **A float in `data` or `meta` reads back as the float that was written.** The
   stored text was exact and was parsed approximately, so the last digits could
   change on a read, and `import` then stored the changed number in the log it
