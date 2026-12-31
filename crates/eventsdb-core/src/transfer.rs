@@ -121,7 +121,8 @@ impl ExportedEvent {
             return Err(Error::validation("an exported record must be an object"));
         };
         let stream = match object.remove("stream") {
-            Some(Value::String(stream)) if !stream.is_empty() => stream,
+            // The empty name included: a store accepts it, so a file has it.
+            Some(Value::String(stream)) => stream,
             _ => {
                 return Err(Error::validation(
                     "`stream` is required and must be a string",
