@@ -27,9 +27,12 @@
 //! No `commit` and no `rollback`. The unit of work has one commit point, and
 //! it belongs to [`crate::SqliteEventLog::with_transaction`]: a second one
 //! inside the closure would split the atomicity the whole thing is for.
-//! `Deref` yields `&Transaction`, and `Transaction::commit` takes `self` by
-//! value, so this is currently prevented by the types — **that is intent, not
-//! an accident. A `DerefMut` or a `tx_mut()` accessor would silently open it.**
+//! Two things keep it out. `Deref` yields `&Transaction`, and
+//! `Transaction::commit` takes `self` by value — **that is intent, not an
+//! accident. A `DerefMut` or a `tx_mut()` accessor would silently open it.**
+//! And the authorizer refuses `COMMIT`, `ROLLBACK` and `BEGIN` as SQL text,
+//! which the types never saw. A savepoint is allowed: it nests inside the unit
+//! of work and cannot end it.
 //!
 //! # Notifying subscribers happens after the commit, not during
 //!

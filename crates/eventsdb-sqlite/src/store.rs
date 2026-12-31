@@ -669,6 +669,7 @@ impl EventStore for SqliteEventStore {
         self.read_job(move |conn: &mut Connection| {
             Ok(crate::hatch::guarded(
                 conn,
+                crate::hatch::Door::Query,
                 Arc::new(AtomicBool::new(false)),
                 move |conn| crate::hatch::query_rows(conn, &sql, params.into(), false),
             ))
@@ -691,6 +692,7 @@ impl EventStore for SqliteEventStore {
         let job = move |conn: &mut Connection| {
             Ok(crate::hatch::guarded(
                 conn,
+                crate::hatch::Door::Query,
                 Arc::new(AtomicBool::new(false)),
                 move |conn| crate::hatch::query_rows(conn, &sql, params.into(), false),
             ))
