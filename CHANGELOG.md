@@ -5,6 +5,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-31
+
+Calls that answered wrongly without saying so, some of them at the cost of
+stored data: a float could change on its way to another log, and SQL through
+the hatch could send appends into a temp table. It is a minor because calls
+that used to return `Ok` are errors now: a `meta` filter on an integer above
+`i64::MAX`, and, through the hatch, altering a temp table and beginning or
+ending a transaction.
+
 ### Changed
 
 - **A `meta` filter on an integer above `i64::MAX` is `Error::Validation`.** It
@@ -31,8 +40,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   accepts and an export writes.
 - **The hatch refuses the other ways to shadow the log.** `CREATE TEMP TABLE
   events` was refused; a temp table renamed to `events`, and a virtual table
-  created under a reserved name, were not. An append after either returned `Ok`
-  and landed in the shadow. Altering a temp table is refused now, because
+  created under a reserved name, were not. An append after such a rename
+  returned `Ok` and landed in the temp table. Altering a temp table is refused now, because
   SQLite does not say what a rename leads to. A temp table you want in another
   shape is created that way.
 - **A transaction cannot be ended by SQL text.** `COMMIT`, `ROLLBACK` and
@@ -795,7 +804,8 @@ implemented and tested.
   and `retention`, against a file-backed log. Contention questions live in
   `tests/` instead, where a regression is a failure rather than a slower bar.
 
-[Unreleased]: https://github.com/ynishi/eventsdb/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/ynishi/eventsdb/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/ynishi/eventsdb/releases/tag/v0.9.0
 [0.8.0]: https://github.com/ynishi/eventsdb/releases/tag/v0.8.0
 [0.7.0]: https://github.com/ynishi/eventsdb/releases/tag/v0.7.0
 [0.6.1]: https://github.com/ynishi/eventsdb/releases/tag/v0.6.1
