@@ -5,8 +5,30 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- **A `meta` filter on an integer above `i64::MAX` is `Error::Validation`.** It
+  matched events holding a neighbouring integer, because SQLite compares one
+  that wide rounded. The hatch already refused to bind such a value.
+
 ### Fixed
 
+- **`index_meta` makes an index for every key.** Two keys that differ in case,
+  or a key that spells what another's name was encoded to, asked for one index
+  name, and the second call returned `Ok` having made nothing. Indices that
+  exist are found by their expression and are not made again.
+- **A `meta` key containing a backslash can be filtered by.** The filter
+  matched nothing, and an index made for such a key was on another expression.
+- **`Plan::OlderThan` leaves a time above `i64::MAX` alone.** It was compared as
+  the negative number it is stored as, so the latest event in the log was
+  removed as its oldest.
+- **A stream read from a `seq` above `i64::MAX` is empty.** It returned the whole
+  stream.
+- **`open(":memory:")` gives a log that can be read.** Its readers were each a
+  database of their own, without the events. The same goes for an empty path and
+  a URI with `mode=memory`. `database()` tells two such logs apart.
+- **`ExportedEvent::from_json` takes the empty stream name**, which a store
+  accepts and an export writes.
 - **The hatch refuses the other ways to shadow the log.** `CREATE TEMP TABLE
   events` was refused; a temp table renamed to `events`, and a virtual table
   created under a reserved name, were not. An append after either returned `Ok`
